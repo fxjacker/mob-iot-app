@@ -10,11 +10,25 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
+      "bundleIdentifier": "com.mobIot.myapp",
+      "infoPlist": {
+        "NSBluetoothAlwaysUsageDescription": "앱에서 IoT 기기 연결을 위해 블루투스 권한이 필요합니다.",
+        "NSLocationWhenInUseUsageDescription": "앱에서 IoT 기기 검색을 위해서 위치 권한이 필요합니다."
+      },
       "config": {
         "googleMapsApiKey": "AIzaSyDIMaf1_V-EcKZCPhZYQHFEarxuhFl0eco"
       }
     },
     "android": {
+      "package": "com.mobIot.myapp",
+      "permissions": [
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -52,8 +66,15 @@
         {
           "isAndroidBackgroundLocationEnabled": true
         }
+      ],
+      [
+        "@config-plugins/react-native-ble-plx",
+        {
+          "isBackgroundEnabled": true,
+          "modes": ["central", "peripheral"],
+          "bluetoothAlwaysPermission": "Allow $(PRODUCT_NAME) to connect to bluetooth devices"
+        }
       ]
-
     ],
     "experiments": {
       "typedRoutes": true,
