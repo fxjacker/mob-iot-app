@@ -1,63 +1,73 @@
 import { create } from "zustand";
+import type { MobIotEventPacket } from "../ble/mobIotBle";
+import { formatEventMessage } from "../ble/mobIotBle";
 
-// 교통 이벤트(신고/센서 공통) 데이터 구조
-export type TrafficEvent = {
-    id: string;             
-    type: string;           
-    description: string;    
-    locationText: string;   
-    latitude: number;       
-    longitude: number;      
-    timestamp: number;      
-    source: "user" | "ble"; 
-};
+export type EventType = "사고" | "공사" | "행사" | "정체" | "장애물" | string;
 
-// 전역 상태 관리용 스토어 타입
-type TrafficStore = {
-    events: TrafficEvent[];   // BLE 감지 이벤트 목록
-    reports: TrafficEvent[];  // 사용자 신고 목록
-    addEvent: (event: Omit<TrafficEvent, "id" | "timestamp">) => void;
-    addReport: (event: Omit<TrafficEvent, "id" | "timestamp">) => void;
-    getAllEvents: () => TrafficEvent[]; // 두 목록 합쳐서 반환
-    clearAll: () => void;
-};
+export interface TrafficEvent {
+  id: string;
+  latitude: number;
+  longitude: number;
+  type: EventType;
+  description?: string;
+  locationText?: string;
+  createdAt: number;
+}
 
-// Zustand 스토어 생성
-export const useTrafficStore = create<TrafficStore>((set, get) => ({
-    events: [],
-    reports: [],
+interface TrafficState {
+  reports: any[];        // 너가 쓰던 타입 유지
+  events: TrafficEvent[];
 
-    // BLE 감지 이벤트 추가
-    addEvent: (eventData) =>
-        set((state) => {
-            const timestamp = Date.now();
-            const newEvent: TrafficEvent = {
-                ...eventData,
-                id: `${Math.random().toString(36).slice(2)}_${timestamp}`,
-                timestamp,
-            };
-            return { events: [newEvent, ...state.events] };
-        }),
+  // 🔥 새로 추가할 액션
+  addBleEventFromPacket: (pkt: MobIotEventPacket) => void;
+}
 
-    // 사용자 신고 추가
-    addReport: (eventData) =>
-        set((state) => {
-            const timestamp = Date.now();
-            const newReport: TrafficEvent = {
-                ...eventData,
-                id: `${Math.random().toString(36).slice(2)}_${timestamp}`,
-                timestamp,
-            };
-            return { reports: [newReport, ...state.reports] };
-        }),
+// 숫자 eventType을 Home에서 쓰는 한글 타입으로 매핑
+function mapEventType(eventType: number): EventType {
+  switch (eventType) {
+    case 1:
+      return "사고";
+    case 2:
+      return "공사";     // 작업→공사
+    case 3:
+      return "장애물";
+    case 4:
+      return "정체";
+    default:
+      return "행사";     // 기타
+  }
+}
 
-    // BLE + 신고 데이터 모두 가져오기
-    getAllEvents: () => {
-        const { events, reports } = get();
-        return [...events, ...reports];
-    },
+export const useTrafficStore = create<TrafficState>()((set, get) => ({
+  reports: [],
+  events: [],
 
-    // 모든 데이터 초기화
-    clearAll: () => set({ events: [], reports: [] }),
+  addBleEventFromPacket: (pkt) => {
+    const type = mapEventType(pkt.eventType);
+    const description = formatEventMessage(pkt); // "OOm 북 방향에서 사고..." 문장
+
+    // eventId + messageCode 기반으로 어느 정도 고유 ID 구성
+    const id = `ble-${pkt.eventId}-${pkt.messageCode}`;
+
+    set((state) => {
+      // 같은 id면 덮어쓰고, 아니면 뒤에 붙이기
+      const filtered = state.events.filter((e) => e.id !== id);
+
+      return {
+        ...state,
+        events: [
+          ...filtered,
+          {
+            id,
+            latitude: pkt.nodeLat,
+            longitude: pkt.nodeLon,
+            type,
+            description,
+            locationText: `${pkt.nodeLat.toFixed(5)}, ${pkt.nodeLon.toFixed(5)}`,
+            createdAt: Date.now(),
+          },
+        ],
+      };
+    });
+  },
 }));
-
