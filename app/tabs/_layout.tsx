@@ -1,4 +1,3 @@
-// 하단 탭 네비게이션 구성 (홈 / 알림 / 신고 / 설정)
 import React from "react";
 import { Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -28,6 +27,7 @@ export default function TabsLayout() {
             <Tabs.Screen name="alert" options={{ title: "알림" }} />
             <Tabs.Screen name="report" options={{ title: "신고" }} />
             <Tabs.Screen name="settings" options={{ title: "설정" }} />
+            <Tabs.Screen name="ble-test" options={{ title: "BLE 테스트"}} />
         </Tabs>
     );
 }
