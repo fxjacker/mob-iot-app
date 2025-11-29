@@ -1,5 +1,5 @@
 // src/ble/useBle.ts
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { PermissionsAndroid, Platform } from "react-native";
 import {
   bleManager,
@@ -42,8 +42,24 @@ export function useBle() {
   const [error, setError] = useState<string | null>(null);
   const [monitorSub, setMonitorSub] = useState<Subscription | null>(null);
 
+  // 🔒 동시 실행 막는 락
+  const isScanningRef = useRef(false);
+  const isConnectingRef = useRef(false);
+
+  // 🔄 cleanup 시 항상 최신 값에 접근하기 위한 ref
+  const connectedDeviceRef = useRef<Device | null>(null);
+  const monitorSubRef = useRef<Subscription | null>(null);
+
   const startScan = useCallback(async () => {
     console.log("startScan 호출");
+
+    // 이미 스캔 중이거나 연결 시도 중이면 바로 차단
+    if (isScanningRef.current || isConnectingRef.current || connectedDeviceRef.current) {
+      console.log("⚠️ 이미 스캔/연결 중이라 startScan 무시");
+      return;
+    }
+
+    isScanningRef.current = true;
 
     try {
       await requestBlePermissionsIfNeeded();
@@ -53,39 +69,46 @@ export function useBle() {
       setIsScanning(true);
 
       // --- 기존 notify 구독 정리 ---
-      if (monitorSub) {
+      if (monitorSubRef.current) {
         try {
-          monitorSub.remove();
+          monitorSubRef.current.remove();
           console.log("이전 notify 구독 제거 완료");
         } catch (e) {
           console.log("이전 notify 구독 제거 중 오류(무시 가능):", e);
         }
+        monitorSubRef.current = null;
         setMonitorSub(null);
       }
 
       // --- 기존 연결 정리 ---
-      if (connectedDevice) {
-        console.log("기존 연결 해제 시도:", connectedDevice.id);
-        try {
-          await bleManager.cancelDeviceConnection(connectedDevice.id);
-          console.log("기존 연결 해제 성공");
-        } catch (e: any) {
-          const bleError = e as BleError;
-          const code = bleError?.errorCode;
-          const msg = bleError?.message || e?.message;
-
-          // 이미 취소된 작업이면 무시
-          if (
-            code === BleErrorCode.OperationCancelled ||
-            msg === "Operation was cancelled"
-          ) {
-            console.log("기존 연결: 이미 취소된 상태, 무시");
-          } else {
-            console.log("기존 연결 해제 중 다른 오류 발생:", e);
-          }
+    if (connectedDeviceRef.current) {
+      // 👇 여기서 타입 확정: Device
+      const prev = connectedDeviceRef.current as Device;
+      console.log("기존 연결 해제 시도:", prev.id);
+      try {
+        await bleManager.cancelDeviceConnection(prev.id);
+        console.log("기존 연결 해제 성공");
+      } catch (e: any) {
+        const bleError = e as BleError;
+        const code = bleError?.errorCode;
+        const msg = bleError?.message || e?.message;
+        if (
+          code === BleErrorCode.OperationCancelled ||
+          msg === "Operation was cancelled"
+        ) {
+          console.log("기존 연결: 이미 취소된 상태, 무시");
+        } else {
+          console.log("기존 연결 해제 중 다른 오류 발생:", e);
         }
-        setConnectedDevice(null);
       }
+      connectedDeviceRef.current = null;
+      setConnectedDevice(null);
+    }
+
+      // 혹시 남아 있는 이전 스캔이 있다면 중지
+      try {
+        bleManager.stopDeviceScan();
+      } catch {}
 
       console.log("스캔 시작 시도");
 
@@ -104,6 +127,7 @@ export function useBle() {
             console.log("scan error", scanError);
             setError(scanError.message);
             setIsScanning(false);
+            isScanningRef.current = false;
             bleManager.stopDeviceScan();
             return;
           }
@@ -111,24 +135,26 @@ export function useBle() {
           if (!device) return;
 
           const rawName = device.name ?? device.localName ?? "";
-          const name = rawName.toUpperCase();
+          const upper = rawName.toUpperCase();
 
           // 🔎 타깃 디바이스 필터링
           const isMobIotByName =
-            name.includes("MOBIOT") ||
+            upper.includes("MOBIOT") ||
             rawName === "MobIoT-GW" ||
             rawName === "RPi-Dummy" ||
             rawName === "MOBIOT-GW";
 
-          // 필요하면 ID로 고정 필터링 (예: 실제 GW ID가 확정된 경우)
-          // const isTargetId = device.id === "280BF707-6A3E-5697-51FB-2DD51C8C2E5B";
-
-          if (!isMobIotByName) {
-            // if (!isTargetId) return;
-            return;
-          }
+          if (!isMobIotByName) return;
 
           console.log("타깃 기기 발견:", rawName, device.id);
+
+          // 이미 다른 연결 시도가 진행 중이면 무시
+          if (isConnectingRef.current) {
+            console.log("이미 다른 연결 시도 중, 이 디바이스는 패스");
+            return;
+          }
+          isConnectingRef.current = true;
+          isScanningRef.current = false;
 
           // 스캔 중지
           bleManager.stopDeviceScan();
@@ -138,7 +164,31 @@ export function useBle() {
             // 연결
             const connected = await device.connect();
             console.log("연결 성공:", connected.id);
+
             setConnectedDevice(connected);
+            connectedDeviceRef.current = connected;
+
+            // 연결 성공했으니 연결 락 해제
+            isConnectingRef.current = false;
+
+            // 끊어졌을 때 처리
+            bleManager.onDeviceDisconnected(connected.id, (disconnectError) => {
+              console.log("🔌 디바이스 연결 끊김", disconnectError?.message);
+
+              if (monitorSubRef.current) {
+                try {
+                  monitorSubRef.current.remove();
+                } catch {}
+                monitorSubRef.current = null;
+                setMonitorSub(null);
+              }
+
+              connectedDeviceRef.current = null;
+              setConnectedDevice(null);
+
+              isConnectingRef.current = false;
+              isScanningRef.current = false;
+            });
 
             // 서비스/캐릭터리스틱 검색
             const withServices =
@@ -169,10 +219,12 @@ export function useBle() {
               },
             );
 
+            monitorSubRef.current = sub;
             setMonitorSub(sub);
           } catch (e: any) {
             console.log("연결/notify 설정 에러", e);
             setError(e?.message ?? "BLE 연결 실패");
+            isConnectingRef.current = false;
           }
         },
       );
@@ -180,35 +232,50 @@ export function useBle() {
       console.log("startScan error", e);
       setError(e?.message ?? "스캔 실패");
       setIsScanning(false);
+      isScanningRef.current = false;
+      isConnectingRef.current = false;
     }
-  }, [connectedDevice, monitorSub]);
+  }, []);
 
   const stopScan = useCallback(() => {
     console.log("stopScan 호출");
-    bleManager.stopDeviceScan();
+    try {
+      bleManager.stopDeviceScan();
+    } catch {}
     setIsScanning(false);
+    isScanningRef.current = false;
+    // 연결 자체는 유지하고 싶으면 isConnectingRef만 초기화
+    isConnectingRef.current = false;
   }, []);
 
   // 언마운트 시 정리 (한 번만)
   useEffect(() => {
     return () => {
       console.log("useBle cleanup (언마운트)");
+
       try {
         bleManager.stopDeviceScan();
       } catch {}
 
-      try {
-        monitorSub?.remove();
-      } catch {}
+      isScanningRef.current = false;
+      isConnectingRef.current = false;
 
-      if (connectedDevice) {
+      if (monitorSubRef.current) {
+        try {
+          monitorSubRef.current.remove();
+        } catch {}
+        monitorSubRef.current = null;
+      }
+
+      const device = connectedDeviceRef.current;
+      if (device) {
         bleManager
-          .cancelDeviceConnection(connectedDevice.id)
+          .cancelDeviceConnection(device.id)
           .catch(() => {});
+        connectedDeviceRef.current = null;
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // 🔥 deps 비우기: 언마운트 시에만 실행
+  }, []);
 
   return {
     isScanning,
