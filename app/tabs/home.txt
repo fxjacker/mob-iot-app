@@ -1,0 +1,99 @@
+import { useEffect, useState, useMemo } from 'react';
+import { Platform, PermissionsAndroid } from 'react-native';
+import { BleManager, Device } from 'react-native-ble-plx';
+import { decode as atob } from 'base-64';
+import { useTrafficStore } from '../src/store/trafficStore';
+
+// 파이썬 코드와 동일한 UUID
+const SERVICE_UUID = "A07498CA-AD5B-474E-940D-16F1FBE7E8CD"; 
+const CHAR_UUID    = "51FF12BB-3ED8-46E5-B4F9-D64E2FEC021B";
+const DEVICE_NAME  = "KNUT_TRAFFIC_GW";
+
+export default function useBleTraffic() {
+  const [isConnected, setIsConnected] = useState(false);
+  const manager = useMemo(() => new BleManager(), []);
+  
+  const { updateSignal, addEvent } = useTrafficStore();
+
+  useEffect(() => {
+    const init = async () => {
+      // 1. 권한 요청 (안드로이드)
+      if (Platform.OS === 'android') {
+        await PermissionsAndroid.requestMultiple([
+          PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+          PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
+          PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
+        ]);
+      }
+      scanAndConnect();
+    };
+
+    init();
+
+    return () => {
+      manager.destroy();
+    };
+  }, []);
+
+  const scanAndConnect = () => {
+    manager.startDeviceScan(null, null, (error, device) => {
+      if (error) {
+        console.log("Scan Error:", error);
+        return;
+      }
+
+      // 라즈베리파이 발견!
+      if (device && device.name === DEVICE_NAME) {
+        manager.stopDeviceScan();
+        connectToDevice(device);
+      }
+    });
+  };
+
+  const connectToDevice = async (device: Device) => {
+    try {
+      const connectedDevice = await device.connect();
+      setIsConnected(true);
+      await connectedDevice.discoverAllServicesAndCharacteristics();
+
+      // 데이터 구독 (Monitor)
+      connectedDevice.monitorCharacteristicForService(
+        SERVICE_UUID,
+        CHAR_UUID,
+        (error, characteristic) => {
+          if (error) {
+            console.log("Monitor Error:", error);
+            setIsConnected(false); // 연결 끊김 처리
+            return;
+          }
+          
+          if (characteristic?.value) {
+            handleData(characteristic.value);
+          }
+        }
+      );
+    } catch (e) {
+      console.log("Connection Failed:", e);
+      setIsConnected(false);
+    }
+  };
+
+  const handleData = (base64Value: string) => {
+    try {
+      // Base64 -> JSON String -> Object
+      const jsonString = atob(base64Value);
+      const data = JSON.parse(jsonString);
+
+      // 데이터 타입에 따라 스토어 업데이트
+      if (data.msg_type === 'SIGNAL') {
+        updateSignal(data);
+      } else if (data.msg_type === 'EVENT') {
+        addEvent(data);
+      }
+    } catch (e) {
+      console.log("Parsing Error:", e);
+    }
+  };
+
+  return { isConnected };
+}

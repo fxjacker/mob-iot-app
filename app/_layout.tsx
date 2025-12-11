@@ -1,10 +1,12 @@
+// app/_layout.tsx
 import { Stack } from "expo-router";
 
 export default function RootLayout() {
   return (
-    <Stack>
-      {/* 탭 네비게이션을 불러옴 */}
-      <Stack.Screen name="tabs" options={{ headerShown: false }} />
-    </Stack>
+    <Stack
+      screenOptions={{
+        headerShown: false, // 전체 화면에서 헤더 숨김
+      }}
+    />
   );
 }
